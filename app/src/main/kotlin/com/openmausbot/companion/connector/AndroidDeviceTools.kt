@@ -23,14 +23,25 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 /**
- * Platform implementations of the 4 Android Connector tools.
- * Never logs personal information (events, contacts, notifications, phone numbers).
+ * Platform implementations of the Android Connector tools.
+ * Never logs personal information (events, contacts, notifications, phone numbers, messages).
  */
 class AndroidDeviceTools(
     private val context: Context,
     private val permissions: CompanionPermissions,
     private val notificationBuffer: DeviceNotificationBuffer = DeviceNotificationBuffer.shared,
+    canResolveContacts: () -> Boolean = { false },
+    smsSentLog: SmsSentLog = SmsSentLog(context.applicationContext),
+    onDirectSmsSent: (recipientLabel: String, snippet: String) -> Unit = { _, _ -> },
 ) : DeviceToolExecutor {
+
+    private val smsTools = AndroidSmsTools(
+        context = context.applicationContext,
+        permissions = permissions,
+        canResolveContacts = canResolveContacts,
+        smsSentLog = smsSentLog,
+        onDirectSmsSent = onDirectSmsSent,
+    )
 
     override suspend fun calendarList(args: JsonObject): JsonObject {
         if (!permissions.calendarGranted()) {
@@ -339,6 +350,21 @@ class AndroidDeviceTools(
             put("opened", true)
         }
     }
+
+    override suspend fun phoneListMessageThreads(args: JsonObject): JsonObject =
+        smsTools.phoneListMessageThreads(args)
+
+    override suspend fun phoneListMessages(args: JsonObject): JsonObject =
+        smsTools.phoneListMessages(args)
+
+    override suspend fun phoneSearchMessages(args: JsonObject): JsonObject =
+        smsTools.phoneSearchMessages(args)
+
+    override suspend fun phoneSendMessage(args: JsonObject): JsonObject =
+        smsTools.phoneSendMessage(args)
+
+    override suspend fun phoneSendSms(args: JsonObject): JsonObject =
+        smsTools.phoneSendSms(args)
 
     private fun JsonObject.optionalString(key: String): String? =
         (this[key] as? JsonPrimitive)?.contentOrNull

@@ -5,14 +5,18 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.openmausbot.companion.MainActivity
 import com.openmausbot.companion.R
 import com.openmausbot.companion.core.NotificationFrame
 import com.openmausbot.companion.core.NotificationSink
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Local-only notifications from live/replayed notify frames. No FCM.
@@ -79,6 +83,57 @@ class LocalNotificationPoster(
         // count is attached via setNumber on real notify posts; badge-only updates
         // are a no-op so we never leave a phantom notification in the shade.
         lastBadge = maxOf(0, count)
+    }
+
+    /**
+     * Posts a local Android notification whenever a bot sends an SMS directly
+     * via `SmsManager`. Safe when `POST_NOTIFICATIONS` is not granted; never
+     * crashes or logs recipient/message PII.
+     */
+    fun postDirectSmsSent(recipientLabel: String, snippet: String) {
+        if (!canPost()) return
+        val isJa = Locale.getDefault().language == "ja"
+        val cleanRecipient = recipientLabel.trim()
+        val rawTitle = if (isJa) {
+            if (cleanRecipient.isNotEmpty()) "$cleanRecipient に SMS を送信しました" else "SMS を送信しました"
+        } else {
+            if (cleanRecipient.isNotEmpty()) "SMS sent to $cleanRecipient" else "SMS sent"
+        }
+        val rawBody = snippet.trim().ifEmpty {
+            if (isJa) "ボットがこの端末から SMS を送信しました" else "A bot sent an SMS from this phone"
+        }
+
+        val intent = Intent(appContext, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val pending = PendingIntent.getActivity(
+            appContext,
+            0,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val title = NotificationText.anchored(rawTitle)
+        val body = NotificationText.anchored(rawBody)
+        val builder = NotificationCompat.Builder(appContext, NotificationMapping.CHANNEL_DONE)
+            .setSmallIcon(R.drawable.ic_maus_mark)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentIntent(pending)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+
+        try {
+            manager.notify(
+                "openmaus.sms_sent.${directSmsNotificationSeq.incrementAndGet()}",
+                0,
+                builder.build(),
+            )
+        } catch (_: SecurityException) {
+            // Permission revoked between canPost() and notify(); fail safely.
+        }
     }
 
     @Volatile
@@ -198,5 +253,7 @@ class LocalNotificationPoster(
 
         /** The channel id [NotificationMapping.CHANNEL_DONE] replaced. See its kdoc. */
         private const val LEGACY_CHANNEL_DONE = "done"
+
+        private val directSmsNotificationSeq = AtomicInteger(0)
     }
 }

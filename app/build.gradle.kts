@@ -162,6 +162,19 @@ android {
         }
     }
 
+    flavorDimensions += "distribution"
+
+    productFlavors {
+        create("play") {
+            dimension = "distribution"
+            buildConfigField("boolean", "SMS_DIRECT_SUPPORTED", "false")
+        }
+        create("sideload") {
+            dimension = "distribution"
+            buildConfigField("boolean", "SMS_DIRECT_SUPPORTED", "true")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -169,6 +182,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     // An app bundle is the Play Store's shape, but splitting languages would

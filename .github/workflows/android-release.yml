@@ -64,7 +64,7 @@ jobs:
           chmod +x gradlew || exit 1
           LOG_FILE="${RUNNER_TEMP:-/tmp}/unit-tests.log"
           run_unit_tests() {
-            ./gradlew :core:test :app:testDebugUnitTest --no-daemon 2>&1 | tee "$LOG_FILE"
+            ./gradlew :core:test :app:testPlayDebugUnitTest :app:testSideloadDebugUnitTest --no-daemon 2>&1 | tee "$LOG_FILE"
           }
           test_status=0
           run_unit_tests || test_status=$?
@@ -99,12 +99,12 @@ jobs:
           if [[ -n "${VERSION_CODE:-}" ]]; then
             GRADLE_ARGS+=(-PversionCode="$VERSION_CODE")
           fi
-          ./gradlew :app:assembleRelease "${GRADLE_ARGS[@]}"
+          ./gradlew :app:assembleSideloadRelease "${GRADLE_ARGS[@]}"
 
       - name: Prepare release APK file
         run: |
           mkdir -p release-assets
-          APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          APK_SRC=$(find app/build/outputs/apk/sideload/release -name "*.apk" | head -n 1)
           if [[ -z "$APK_SRC" ]]; then
             echo "No release APK produced" >&2
             exit 1

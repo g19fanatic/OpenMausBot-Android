@@ -1,7 +1,10 @@
 package com.openmausbot.companion.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.ClipData
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -44,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -64,11 +68,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.openmausbot.companion.BuildConfig
 import com.openmausbot.companion.R
 import com.openmausbot.companion.core.ActivityDetail
 import com.openmausbot.companion.core.Connection
@@ -533,6 +539,10 @@ fun SettingsScreen(
                     "電話",
                     "dial",
                     "発信",
+                    "sms",
+                    "mms",
+                    "messages",
+                    "メッセージ",
                 )
             ) {
                 val context = LocalContext.current
@@ -543,6 +553,7 @@ fun SettingsScreen(
                     isJa = language == AppLanguage.JA,
                     preferences = connectorPrefs,
                     permissions = environment.permissions,
+                    onOpenAppSettings = environment.openAppSettings,
                 )
             }
 
@@ -1123,18 +1134,29 @@ private fun AndroidConnectorSection(
     isJa: Boolean,
     preferences: DeviceConnectorPreferences,
     permissions: com.openmausbot.companion.permissions.CompanionPermissions,
+    onOpenAppSettings: () -> Unit,
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
     val config by preferences.config.collectAsState()
 
     var calendarGranted by remember { mutableStateOf(permissions.calendarGranted()) }
     var contactsGranted by remember { mutableStateOf(permissions.contactsGranted()) }
     var notificationAccess by remember { mutableStateOf(permissions.notificationAccessEnabled(context)) }
+    var smsReadGranted by remember { mutableStateOf(permissions.smsReadGranted()) }
+    var smsSendGranted by remember { mutableStateOf(permissions.smsSendGranted()) }
+    var smsReadAsked by remember { mutableStateOf(preferences.hasAskedSmsRead()) }
+    var smsSendAsked by remember { mutableStateOf(preferences.hasAskedSmsSend()) }
+    var permissionCheckTick by remember { mutableIntStateOf(0) }
+    var confirmingDirectSms by remember { mutableStateOf(false) }
 
     fun refreshPermissions() {
         calendarGranted = permissions.calendarGranted()
         contactsGranted = permissions.contactsGranted()
         notificationAccess = permissions.notificationAccessEnabled(context)
+        smsReadGranted = permissions.smsReadGranted()
+        smsSendGranted = permissions.smsSendGranted()
+        permissionCheckTick += 1
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -1154,6 +1176,77 @@ private fun AndroidConnectorSection(
         contactsGranted = granted || permissions.contactsGranted()
         (context.applicationContext as? com.openmausbot.companion.OpenMausApp)
             ?.phoneJobCoordinator?.refreshPermissions()
+    }
+    val smsReadLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        preferences.markSmsReadAsked()
+        smsReadAsked = true
+        smsReadGranted = granted || permissions.smsReadGranted()
+        permissionCheckTick += 1
+        (context.applicationContext as? com.openmausbot.companion.OpenMausApp)
+            ?.phoneJobCoordinator?.refreshPermissions()
+    }
+    val smsSendLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        preferences.markSmsSendAsked()
+        smsSendAsked = true
+        smsSendGranted = granted || permissions.smsSendGranted()
+        permissionCheckTick += 1
+        (context.applicationContext as? com.openmausbot.companion.OpenMausApp)
+            ?.phoneJobCoordinator?.refreshPermissions()
+    }
+
+    val smsReadNeedsAppSettings = remember(smsReadGranted, smsReadAsked, permissionCheckTick, activity) {
+        !smsReadGranted && smsReadAsked && (
+            activity?.let {
+                !ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.READ_SMS)
+            } ?: true
+        )
+    }
+    val smsSendNeedsAppSettings = remember(smsSendGranted, smsSendAsked, permissionCheckTick, activity) {
+        !smsSendGranted && smsSendAsked && (
+            activity?.let {
+                !ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.SEND_SMS)
+            } ?: true
+        )
+    }
+
+    if (confirmingDirectSms) {
+        AlertDialog(
+            onDismissRequest = { confirmingDirectSms = false },
+            title = {
+                Text(
+                    if (isJa) "SMS の直接送信を有効にしますか？" else "Enable direct SMS sending?",
+                )
+            },
+            text = {
+                Text(
+                    if (isJa) {
+                        "ボットがこの端末の電話番号からバックグラウンドを含めて直接 SMS を送信できるようになります。通信事業者の SMS 送信料が発生する場合があります。ボットは送信前に OpenMausBot の「代理送信」ポリシーに従います。"
+                    } else {
+                        "This lets bots send real SMS messages directly from your phone number, including in the background. Standard carrier SMS charges may apply. Bots follow OpenMausBot's \"Send on your behalf\" policy before sending."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        preferences.markSmsSendConfirmed()
+                        preferences.setEnabled(ConnectorToolKind.SMS_SEND, true)
+                        confirmingDirectSms = false
+                    },
+                ) {
+                    Text(if (isJa) "有効にする" else "Enable")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingDirectSms = false }) {
+                    Text(if (isJa) "キャンセル" else "Cancel")
+                }
+            },
+        )
     }
 
     SettingsSection(if (isJa) "Android コネクタ（試作）" else "Android Connector (Preview)") {
@@ -1219,7 +1312,96 @@ private fun AndroidConnectorSection(
             checked = config.phoneDialEnabled,
             onCheckedChange = { preferences.setEnabled(ConnectorToolKind.PHONE_DIAL, it) },
         )
+
+        ConnectorToolRow(
+            title = if (isJa) "SMS の下書き作成" else "Draft SMS",
+            subtitle = if (isJa) {
+                "本文入力済みの SMS アプリを開きます（送信はご自身でタップします）。アプリが開いているときのみ動作します。"
+            } else {
+                "Opens your SMS app pre-filled — you tap Send. Works only while the app is open."
+            },
+            checked = config.smsDraftEnabled,
+            onCheckedChange = { preferences.setEnabled(ConnectorToolKind.SMS_DRAFT, it) },
+        )
+
+        if (BuildConfig.SMS_DIRECT_SUPPORTED) {
+            ConnectorToolRow(
+                title = if (isJa) "SMS・MMS 読み取り" else "Read SMS & MMS",
+                subtitle = if (smsReadNeedsAppSettings) {
+                    if (isJa) {
+                        "権限: 未許可。Android 13 以降でブロックされる場合は、アプリ設定から「制限付き設定を許可」を有効にしてください。"
+                    } else {
+                        "Permission: Not granted. On Android 13+, open App settings and allow restricted settings if SMS access is blocked."
+                    }
+                } else {
+                    if (isJa) {
+                        "権限: ${if (smsReadGranted) "許可済み" else "未許可"}"
+                    } else {
+                        "Permission: ${if (smsReadGranted) "Granted" else "Not granted"}"
+                    }
+                },
+                checked = config.smsReadEnabled,
+                onCheckedChange = { preferences.setEnabled(ConnectorToolKind.SMS_READ, it) },
+                actionLabel = when {
+                    smsReadGranted -> null
+                    smsReadNeedsAppSettings -> if (isJa) "アプリ設定を開く" else "Open app settings"
+                    else -> if (isJa) "権限を許可" else "Grant permission"
+                },
+                onActionClick = {
+                    if (smsReadNeedsAppSettings) {
+                        onOpenAppSettings()
+                    } else {
+                        smsReadLauncher.launch(Manifest.permission.READ_SMS)
+                    }
+                },
+            )
+
+            ConnectorToolRow(
+                title = if (isJa) "SMS の直接送信" else "Send SMS directly",
+                subtitle = if (smsSendNeedsAppSettings) {
+                    if (isJa) {
+                        "権限: 未許可。Android 13 以降でブロックされる場合は、アプリ設定から「制限付き設定を許可」を有効にしてください。"
+                    } else {
+                        "Permission: Not granted. On Android 13+, open App settings and allow restricted settings if SMS access is blocked."
+                    }
+                } else {
+                    if (isJa) {
+                        "権限: ${if (smsSendGranted) "許可済み" else "未許可"}。SMS アプリを開かずにバックグラウンドでも送信します。"
+                    } else {
+                        "Permission: ${if (smsSendGranted) "Granted" else "Not granted"}. Sends SMS directly, including in the background."
+                    }
+                },
+                checked = config.smsSendEnabled,
+                onCheckedChange = { enabled ->
+                    if (!enabled) {
+                        preferences.setEnabled(ConnectorToolKind.SMS_SEND, false)
+                    } else if (preferences.isSmsSendConfirmed()) {
+                        preferences.setEnabled(ConnectorToolKind.SMS_SEND, true)
+                    } else {
+                        confirmingDirectSms = true
+                    }
+                },
+                actionLabel = when {
+                    smsSendGranted -> null
+                    smsSendNeedsAppSettings -> if (isJa) "アプリ設定を開く" else "Open app settings"
+                    else -> if (isJa) "権限を許可" else "Grant permission"
+                },
+                onActionClick = {
+                    if (smsSendNeedsAppSettings) {
+                        onOpenAppSettings()
+                    } else {
+                        smsSendLauncher.launch(Manifest.permission.SEND_SMS)
+                    }
+                },
+            )
+        }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @Composable

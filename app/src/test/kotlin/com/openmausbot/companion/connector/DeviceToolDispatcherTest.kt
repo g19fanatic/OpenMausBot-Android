@@ -1,5 +1,6 @@
 package com.openmausbot.companion.connector
 
+import android.content.ActivityNotFoundException
 import com.openmausbot.companion.core.Frame
 import com.openmausbot.companion.core.PhoneJob
 import com.openmausbot.companion.core.PhoneJobErrorCode
@@ -24,6 +25,7 @@ class DeviceToolDispatcherTest {
         var called = false
         var lastMethod: String? = null
         var throwSecurity: Boolean = false
+        var throwActivityNotFound: Boolean = false
         var response: JsonObject = buildJsonObject { put("status", "ok") }
 
         override suspend fun calendarList(args: JsonObject): JsonObject = execute("calendarList")
@@ -32,11 +34,17 @@ class DeviceToolDispatcherTest {
         override suspend fun phoneSearchContacts(args: JsonObject): JsonObject = execute("phoneSearchContacts")
         override suspend fun notificationsRecent(args: JsonObject): JsonObject = execute("notificationsRecent")
         override suspend fun phoneDial(args: JsonObject): JsonObject = execute("phoneDial")
+        override suspend fun phoneListMessageThreads(args: JsonObject): JsonObject = execute("phoneListMessageThreads")
+        override suspend fun phoneListMessages(args: JsonObject): JsonObject = execute("phoneListMessages")
+        override suspend fun phoneSearchMessages(args: JsonObject): JsonObject = execute("phoneSearchMessages")
+        override suspend fun phoneSendMessage(args: JsonObject): JsonObject = execute("phoneSendMessage")
+        override suspend fun phoneSendSms(args: JsonObject): JsonObject = execute("phoneSendSms")
 
         private fun execute(method: String): JsonObject {
             called = true
             lastMethod = method
             if (throwSecurity) throw SecurityException("denied")
+            if (throwActivityNotFound) throw ActivityNotFoundException("no handler")
             return response
         }
     }
@@ -247,5 +255,109 @@ class DeviceToolDispatcherTest {
         assertFailsWith<IllegalArgumentException> {
             AndroidDeviceTools.parseEpochMillis(JsonPrimitive("not-a-date"), "from")
         }
+    }
+
+    @Test
+    fun `Play flavor blocks direct SMS read and send as UNSUPPORTED while allowing SMS draft`() = runTest {
+        val executor = FakeExecutor()
+        val dispatcher = DeviceToolDispatcher(
+            isToolEnabled = { true },
+            isAppInForeground = { true },
+            executor = executor,
+            smsDirectSupported = false,
+        )
+
+        for (tool in listOf(
+            "PHONE_LIST_MESSAGE_THREADS",
+            "android_sms_threads",
+            "PHONE_LIST_MESSAGES",
+            "android_sms_list",
+            "PHONE_SEARCH_MESSAGES",
+            "android_sms_search",
+            "PHONE_SEND_SMS",
+            "android_sms_send",
+        )) {
+            val res = dispatcher.dispatchPhoneJob(PhoneJob(id = "play-$tool", tool = tool))
+            assertFalse(res.ok, "$tool must be rejected on Play build")
+            assertEquals(PhoneJobErrorCode.UNSUPPORTED, res.code, "$tool error code")
+            assertFalse(executor.called)
+        }
+
+        val draftRes = dispatcher.dispatchPhoneJob(PhoneJob(id = "play-draft", tool = "PHONE_SEND_MESSAGE"))
+        assertTrue(draftRes.ok, "Draft SMS must remain supported on Play build")
+        assertEquals("phoneSendMessage", executor.lastMethod)
+    }
+
+    @Test
+    fun `SMS tools enforce opt-in DENIED, foreground requirement for draft, and background allowance for direct send`() = runTest {
+        val executor = FakeExecutor()
+        val disabledDispatcher = DeviceToolDispatcher(
+            isToolEnabled = { false },
+            isAppInForeground = { true },
+            executor = executor,
+            smsDirectSupported = true,
+        )
+
+        for (tool in listOf("PHONE_LIST_MESSAGES", "PHONE_SEND_MESSAGE", "PHONE_SEND_SMS")) {
+            val denied = disabledDispatcher.dispatchPhoneJob(PhoneJob(id = "off-$tool", tool = tool))
+            assertFalse(denied.ok)
+            assertEquals(PhoneJobErrorCode.DENIED, denied.code)
+        }
+        assertFalse(executor.called)
+
+        val bgDispatcher = DeviceToolDispatcher(
+            isToolEnabled = { true },
+            isAppInForeground = { false },
+            executor = executor,
+            smsDirectSupported = true,
+        )
+
+        val bgDraft = bgDispatcher.dispatchPhoneJob(PhoneJob(id = "bg-draft", tool = "PHONE_SEND_MESSAGE"))
+        assertFalse(bgDraft.ok)
+        assertEquals(PhoneJobErrorCode.FOREGROUND_REQUIRED, bgDraft.code)
+        assertFalse(executor.called)
+
+        val bgSend = bgDispatcher.dispatchPhoneJob(PhoneJob(id = "bg-send", tool = "PHONE_SEND_SMS"))
+        assertTrue(bgSend.ok, "Direct SMS send must be allowed in background")
+        assertEquals("phoneSendSms", executor.lastMethod)
+
+        val bgRead = bgDispatcher.dispatchPhoneJob(PhoneJob(id = "bg-read", tool = "PHONE_SEARCH_MESSAGES"))
+        assertTrue(bgRead.ok)
+        assertEquals("phoneSearchMessages", executor.lastMethod)
+    }
+
+    @Test
+    fun `SMS SecurityException maps to DENIED`() = runTest {
+        val executor = FakeExecutor().apply { throwSecurity = true }
+        val dispatcher = DeviceToolDispatcher(
+            isToolEnabled = { true },
+            isAppInForeground = { true },
+            executor = executor,
+            smsDirectSupported = true,
+        )
+
+        val readErr = dispatcher.dispatchPhoneJob(PhoneJob(id = "sec-read", tool = "PHONE_LIST_MESSAGE_THREADS"))
+        assertFalse(readErr.ok)
+        assertEquals(PhoneJobErrorCode.DENIED, readErr.code)
+
+        val sendErr = dispatcher.dispatchPhoneJob(PhoneJob(id = "sec-send", tool = "PHONE_SEND_SMS"))
+        assertFalse(sendErr.ok)
+        assertEquals(PhoneJobErrorCode.DENIED, sendErr.code)
+    }
+
+    @Test
+    fun `ActivityNotFoundException on SMS draft maps to UNSUPPORTED`() = runTest {
+        val executor = FakeExecutor().apply { throwActivityNotFound = true }
+        val dispatcher = DeviceToolDispatcher(
+            isToolEnabled = { true },
+            isAppInForeground = { true },
+            executor = executor,
+            smsDirectSupported = false,
+        )
+
+        val noSmsApp = dispatcher.dispatchPhoneJob(PhoneJob(id = "no-sms-app", tool = "PHONE_SEND_MESSAGE"))
+        assertFalse(noSmsApp.ok)
+        assertEquals(PhoneJobErrorCode.UNSUPPORTED, noSmsApp.code)
+        assertEquals("No SMS app installed on this device", noSmsApp.error)
     }
 }

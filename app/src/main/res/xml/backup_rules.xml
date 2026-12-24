@@ -27,8 +27,18 @@
     <exclude
         domain="sharedpref"
         path="openmaus.onboarding.xml" />
+    <exclude
+        domain="sharedpref"
+        path="openmaus.device_connector.xml" />
     <!-- A downloaded update APK (tens of MB) is disposable and must not eat the backup quota. -->
     <exclude
         domain="file"
         path="updates/" />
+    <!-- Bounded local record of direct-sent SMS messages must never leave the device in backups. -->
+    <exclude
+        domain="file"
+        path="sms_sent_log.json" />
+    <exclude
+        domain="file"
+        path="sms_sent_log.json.tmp" />
 </full-backup-content>

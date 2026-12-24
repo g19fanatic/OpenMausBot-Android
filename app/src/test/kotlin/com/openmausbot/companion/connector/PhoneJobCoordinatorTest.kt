@@ -119,4 +119,125 @@ class PhoneJobCoordinatorTest {
         secondPollGate.complete(Unit)
         coordinator.stop()
     }
+
+    @Test
+    fun `buildCapabilities computes sorted messages tokens across all combinations and flavor gating`() {
+        val empty = PhoneJobCoordinator.buildCapabilities(
+            config = DeviceConnectorConfig(),
+            calendarGranted = false,
+            contactsGranted = false,
+            smsDirectSupported = true,
+            smsReadGranted = true,
+            smsSendGranted = true,
+        )
+        assertTrue("messages" !in empty)
+
+        val readOnly = PhoneJobCoordinator.buildCapabilities(
+            config = DeviceConnectorConfig(smsReadEnabled = true),
+            calendarGranted = false,
+            contactsGranted = false,
+            smsDirectSupported = true,
+            smsReadGranted = true,
+            smsSendGranted = false,
+        )
+        assertEquals(mapOf("messages" to "read"), readOnly)
+
+        val draftOnly = PhoneJobCoordinator.buildCapabilities(
+            config = DeviceConnectorConfig(smsDraftEnabled = true),
+            calendarGranted = false,
+            contactsGranted = false,
+            smsDirectSupported = false,
+            smsReadGranted = false,
+            smsSendGranted = false,
+        )
+        assertEquals(mapOf("messages" to "draft"), draftOnly)
+
+        val directSendOnly = PhoneJobCoordinator.buildCapabilities(
+            config = DeviceConnectorConfig(smsSendEnabled = true),
+            calendarGranted = false,
+            contactsGranted = false,
+            smsDirectSupported = true,
+            smsReadGranted = false,
+            smsSendGranted = true,
+        )
+        assertEquals(mapOf("messages" to "direct_send"), directSendOnly)
+
+        val allThree = PhoneJobCoordinator.buildCapabilities(
+            config = DeviceConnectorConfig(smsReadEnabled = true, smsDraftEnabled = true, smsSendEnabled = true),
+            calendarGranted = false,
+            contactsGranted = false,
+            smsDirectSupported = true,
+            smsReadGranted = true,
+            smsSendGranted = true,
+        )
+        assertEquals(mapOf("messages" to "direct_send,draft,read"), allThree)
+
+        // Play flavor hides direct read and direct_send even when enabled & granted.
+        val playAllToggled = PhoneJobCoordinator.buildCapabilities(
+            config = DeviceConnectorConfig(smsReadEnabled = true, smsDraftEnabled = true, smsSendEnabled = true),
+            calendarGranted = false,
+            contactsGranted = false,
+            smsDirectSupported = false,
+            smsReadGranted = true,
+            smsSendGranted = true,
+        )
+        assertEquals(mapOf("messages" to "draft"), playAllToggled)
+
+        // Missing SMS permissions omit read and direct_send even on sideload flavor.
+        val sideloadNoPerms = PhoneJobCoordinator.buildCapabilities(
+            config = DeviceConnectorConfig(smsReadEnabled = true, smsSendEnabled = true),
+            calendarGranted = false,
+            contactsGranted = false,
+            smsDirectSupported = true,
+            smsReadGranted = false,
+            smsSendGranted = false,
+        )
+        assertTrue(sideloadNoPerms.isEmpty())
+    }
+
+    @Test
+    fun `enabling Draft SMS alone registers messages draft and starts polling`() = runTest {
+        val isLive = MutableStateFlow(true)
+        val connId = MutableStateFlow<String?>("conn-draft")
+        val config = MutableStateFlow(DeviceConnectorConfig(smsDraftEnabled = true))
+        val registrations = mutableListOf<PhoneRegistration>()
+        val pollGate = CompletableDeferred<Unit>()
+        var pollCalls = 0
+
+        val coordinator = PhoneJobCoordinator(
+            scope = this,
+            isLiveFlow = isLive,
+            connectionIdFlow = connId,
+            configFlow = config,
+            isCalendarGranted = { false },
+            isContactsGranted = { false },
+            isSmsDirectSupported = { false },
+            isSmsReadGranted = { false },
+            isSmsSendGranted = { false },
+            installIdProvider = { "install-draft-1234" },
+            deviceNameProvider = { "Pixel 9" },
+            appVersionProvider = { "0.11.34" },
+            timeZoneProvider = { "UTC" },
+            registerPhoneSelf = { registrations.add(it) },
+            unregisterPhoneSelf = {},
+            pollPhoneJob = {
+                pollCalls++
+                pollGate.await()
+                null
+            },
+            leasePhoneJob = { false },
+            dispatchPhoneJob = { PhoneJobResult.success(buildJsonObject {}) },
+            submitPhoneJobResult = { _, _ -> },
+        )
+
+        coordinator.start()
+        advanceUntilIdle()
+
+        assertEquals(1, registrations.size)
+        assertEquals(mapOf("messages" to "draft"), registrations.single().capabilities)
+        assertEquals(1, pollCalls)
+
+        pollGate.complete(Unit)
+        coordinator.stop()
+    }
 }

@@ -65,4 +65,25 @@ class CompanionPermissionsTest {
         recordAudioGranted = true
         assertTrue(permissions.recordAudioGranted())
     }
+
+    @Test
+    fun smsReadAndSendReflectRuntimeGrantsAndNeverEnterStartupDiscovery() {
+        val granted = mutableSetOf<String>()
+        val permissions = CompanionPermissions(
+            sdkInt = 37,
+            granted = { it in granted },
+        )
+
+        assertFalse(permissions.smsReadGranted())
+        assertFalse(permissions.smsSendGranted())
+        assertFalse(permissions.discoveryPermissions().contains(Manifest.permission.READ_SMS))
+        assertFalse(permissions.discoveryPermissions().contains(Manifest.permission.SEND_SMS))
+
+        granted += Manifest.permission.READ_SMS
+        assertTrue(permissions.smsReadGranted())
+        assertFalse(permissions.smsSendGranted())
+
+        granted += Manifest.permission.SEND_SMS
+        assertTrue(permissions.smsSendGranted())
+    }
 }

@@ -38,9 +38,10 @@ _Rendered from `ScreenshotTest` using synthetic sample data._
 ## Build & Test
 
 ```bash
-./gradlew :core:test :app:testDebugUnitTest
-./gradlew :app:assembleDebug
-./gradlew :app:assembleRelease
+./gradlew :core:test :app:testPlayDebugUnitTest :app:testSideloadDebugUnitTest
+./gradlew :app:assembleSideloadDebug :app:assemblePlayDebug
+./gradlew :app:assembleSideloadRelease
+./gradlew :app:bundlePlayRelease
 ```
 
 For release builds and signing configuration, see [docs/ANDROID_RELEASE.md](docs/ANDROID_RELEASE.md).

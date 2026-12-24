@@ -11,6 +11,7 @@ import com.openmausbot.companion.avatar.AvatarDiskCache
 import com.openmausbot.companion.avatar.AvatarImageStore
 import com.openmausbot.companion.connector.DeviceToolDispatcher
 import com.openmausbot.companion.connector.PhoneJobCoordinator
+import com.openmausbot.companion.connector.SmsSentLog
 import com.openmausbot.companion.core.Session
 import com.openmausbot.companion.core.SseDiagnostics
 import com.openmausbot.companion.core.TokenStore
@@ -98,6 +99,8 @@ class OpenMausApp : Application() {
         private set
     lateinit var deviceConnectorPreferences: DeviceConnectorPreferences
         private set
+    lateinit var smsSentLog: SmsSentLog
+        private set
     lateinit var deviceToolDispatcher: DeviceToolDispatcher
         private set
     lateinit var phoneJobCoordinator: PhoneJobCoordinator
@@ -127,7 +130,14 @@ class OpenMausApp : Application() {
         permissions = CompanionPermissions(this)
         onboarding = OnboardingPreferences(this)
         deviceConnectorPreferences = DeviceConnectorPreferences(this)
-        deviceToolDispatcher = DeviceToolDispatcher(this, deviceConnectorPreferences, permissions)
+        smsSentLog = SmsSentLog(this)
+        deviceToolDispatcher = DeviceToolDispatcher(
+            context = this,
+            preferences = deviceConnectorPreferences,
+            permissions = permissions,
+            smsSentLog = smsSentLog,
+            onDirectSmsSent = notifications::postDirectSmsSent,
+        )
         observeNetworkAvailability()
         val deviceNameProvider: () -> String = {
             // User-visible device name; Settings.Global.DEVICE_NAME on API 25+.
@@ -160,6 +170,9 @@ class OpenMausApp : Application() {
             configFlow = deviceConnectorPreferences.config,
             isCalendarGranted = permissions::calendarGranted,
             isContactsGranted = permissions::contactsGranted,
+            isSmsDirectSupported = { BuildConfig.SMS_DIRECT_SUPPORTED },
+            isSmsReadGranted = permissions::smsReadGranted,
+            isSmsSendGranted = permissions::smsSendGranted,
             installIdProvider = deviceConnectorPreferences::installId,
             deviceNameProvider = deviceNameProvider,
             appVersionProvider = {
@@ -183,9 +196,17 @@ class OpenMausApp : Application() {
         voicePreview = VoicePreviewPlayer(this)
         voiceNotes = VoiceNotePlayer(this)
 
-        // iOS resets the avatar cache inside signOut. Observe Unpaired here so
-        // the platform cache cannot outlive the pairing that minted its URLs.
+        // iOS resets the avatar cache inside signOut. Wait for launch-time
+        // restore before observing Unpaired so a cold-start transient Unpaired
+        // emission never wipes avatars or SmsSentLog on restart.
         appScope.launch {
+            try {
+                session.awaitRestored()
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                // Restore reports its own failures; continue observing status changes.
+            }
             session.status
                 .map { it is Session.Status.Unpaired }
                 .distinctUntilChanged()
@@ -193,7 +214,10 @@ class OpenMausApp : Application() {
                     if (unpaired) {
                         // Disk deletion is IO; keep it off the main dispatcher
                         // (appScope is Main.immediate).
-                        withContext(Dispatchers.IO) { avatars.clearBlocking() }
+                        withContext(Dispatchers.IO) {
+                            avatars.clearBlocking()
+                            smsSentLog.clear()
+                        }
                         MessageBitmapCache.clear()
                     }
                 }

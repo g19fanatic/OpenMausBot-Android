@@ -101,6 +101,26 @@ class PersistenceContractTest {
         assertEquals(PermissionPreferences.NAME + ".xml", PermissionPreferences.FILE)
     }
 
+    @Test
+    fun backupAndTransferXmlExcludeSmsSentLogAndConnectorPrefsFiles() {
+        val backup = readXml("backup_rules.xml")
+        val extraction = readXml("data_extraction_rules.xml")
+        val cloud = extraction.substringAfter("<cloud-backup>").substringBefore("</cloud-backup>")
+        val transfer = extraction.substringAfter("<device-transfer>").substringBefore("</device-transfer>")
+
+        val requiredPaths = listOf(
+            "${DeviceConnectorPreferences.NAME}.xml",
+            "sms_sent_log.json",
+            "sms_sent_log.json.tmp",
+        )
+        for (path in requiredPaths) {
+            val needle = """path="$path""""
+            assertTrue(backup.contains(needle), "backup_rules.xml must exclude $path")
+            assertTrue(cloud.contains(needle), "cloud-backup must exclude $path")
+            assertTrue(transfer.contains(needle), "device-transfer must exclude $path")
+        }
+    }
+
     private fun readXml(name: String): String {
         val candidates = listOf(
             File("src/main/res/xml", name),

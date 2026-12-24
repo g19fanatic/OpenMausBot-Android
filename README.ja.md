@@ -38,9 +38,10 @@ _※ `ScreenshotTest` のテスト用サンプルデータから生成した画�
 ## ビルド・テスト
 
 ```bash
-./gradlew :core:test :app:testDebugUnitTest
-./gradlew :app:assembleDebug
-./gradlew :app:assembleRelease
+./gradlew :core:test :app:testPlayDebugUnitTest :app:testSideloadDebugUnitTest
+./gradlew :app:assembleSideloadDebug :app:assemblePlayDebug
+./gradlew :app:assembleSideloadRelease
+./gradlew :app:bundlePlayRelease
 ```
 
 詳細なリリース手順・署名設定は [docs/ANDROID_RELEASE.md](docs/ANDROID_RELEASE.md) を参照してください。

@@ -3,6 +3,7 @@ package com.openmausbot.companion.connector
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
+import com.openmausbot.companion.BuildConfig
 import com.openmausbot.companion.core.APIError
 import com.openmausbot.companion.core.PhoneJob
 import com.openmausbot.companion.core.PhoneJobResult
@@ -18,16 +19,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
  * Manages `/api/phones/self` registration and `/api/phones/self/jobs` long-polling.
  *
- * Power-saving guarantee: when neither calendar nor contacts is both toggled ON
- * and OS-permission-granted, or when [Session] is not [Session.Status.Live],
- * no polling coroutine runs at all.
+ * Power-saving guarantee: when no advertised capability is active (e.g. neither
+ * calendar, contacts, nor any SMS mode is opted in and permitted), or when
+ * [Session] is not [Session.Status.Live], no polling coroutine runs at all.
  */
 class PhoneJobCoordinator(
     private val scope: CoroutineScope,
@@ -36,6 +36,9 @@ class PhoneJobCoordinator(
     private val configFlow: StateFlow<DeviceConnectorConfig>,
     private val isCalendarGranted: () -> Boolean,
     private val isContactsGranted: () -> Boolean,
+    private val isSmsDirectSupported: () -> Boolean = { BuildConfig.SMS_DIRECT_SUPPORTED },
+    private val isSmsReadGranted: () -> Boolean = { false },
+    private val isSmsSendGranted: () -> Boolean = { false },
     private val installIdProvider: () -> String,
     private val deviceNameProvider: () -> String,
     private val appVersionProvider: () -> String?,
@@ -67,14 +70,14 @@ class PhoneJobCoordinator(
                 configFlow,
                 permissionTick,
             ) { isLive, connectionId, config, _ ->
-                val capabilities = buildMap {
-                    if (config.calendarEnabled && isCalendarGranted()) {
-                        put("calendar", "full")
-                    }
-                    if (config.contactsEnabled && isContactsGranted()) {
-                        put("contacts", "full")
-                    }
-                }
+                val capabilities = buildCapabilities(
+                    config = config,
+                    calendarGranted = isCalendarGranted(),
+                    contactsGranted = isContactsGranted(),
+                    smsDirectSupported = isSmsDirectSupported(),
+                    smsReadGranted = isSmsReadGranted(),
+                    smsSendGranted = isSmsSendGranted(),
+                )
                 DesiredState(
                     isLive = isLive,
                     connectionId = connectionId,
@@ -172,6 +175,36 @@ class PhoneJobCoordinator(
         private const val MAX_TIMEZONE_LENGTH = 64
         private val BACKOFF_MS = longArrayOf(5_000L, 15_000L, 30_000L)
 
+        internal fun buildCapabilities(
+            config: DeviceConnectorConfig,
+            calendarGranted: Boolean,
+            contactsGranted: Boolean,
+            smsDirectSupported: Boolean,
+            smsReadGranted: Boolean,
+            smsSendGranted: Boolean,
+        ): Map<String, String> = buildMap {
+            if (config.calendarEnabled && calendarGranted) {
+                put("calendar", "full")
+            }
+            if (config.contactsEnabled && contactsGranted) {
+                put("contacts", "full")
+            }
+            val messageTokens = buildList {
+                if (smsDirectSupported && config.smsSendEnabled && smsSendGranted) {
+                    add("direct_send")
+                }
+                if (config.smsDraftEnabled) {
+                    add("draft")
+                }
+                if (smsDirectSupported && config.smsReadEnabled && smsReadGranted) {
+                    add("read")
+                }
+            }.sorted()
+            if (messageTokens.isNotEmpty()) {
+                put("messages", messageTokens.joinToString(","))
+            }
+        }
+
         fun forSession(
             scope: CoroutineScope,
             session: Session,
@@ -180,6 +213,9 @@ class PhoneJobCoordinator(
             configFlow: StateFlow<DeviceConnectorConfig>,
             isCalendarGranted: () -> Boolean,
             isContactsGranted: () -> Boolean,
+            isSmsDirectSupported: () -> Boolean = { BuildConfig.SMS_DIRECT_SUPPORTED },
+            isSmsReadGranted: () -> Boolean = { false },
+            isSmsSendGranted: () -> Boolean = { false },
             installIdProvider: () -> String,
             deviceNameProvider: () -> String,
             appVersionProvider: () -> String?,
@@ -191,6 +227,9 @@ class PhoneJobCoordinator(
             configFlow = configFlow,
             isCalendarGranted = isCalendarGranted,
             isContactsGranted = isContactsGranted,
+            isSmsDirectSupported = isSmsDirectSupported,
+            isSmsReadGranted = isSmsReadGranted,
+            isSmsSendGranted = isSmsSendGranted,
             installIdProvider = installIdProvider,
             deviceNameProvider = deviceNameProvider,
             appVersionProvider = appVersionProvider,

@@ -39,7 +39,7 @@ jobs:
           chmod +x gradlew || exit 1
           LOG_FILE="${RUNNER_TEMP:-/tmp}/unit-tests.log"
           run_unit_tests() {
-            ./gradlew :core:test :app:testDebugUnitTest --no-daemon 2>&1 | tee "$LOG_FILE"
+            ./gradlew :core:test :app:testPlayDebugUnitTest :app:testSideloadDebugUnitTest --no-daemon 2>&1 | tee "$LOG_FILE"
           }
           test_status=0
           run_unit_tests || test_status=$?
@@ -53,11 +53,17 @@ jobs:
             exit "$test_status"
           fi
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+      - name: Build Debug APKs
+        run: ./gradlew :app:assembleSideloadDebug :app:assemblePlayDebug --no-daemon
 
-      - name: Upload Debug APK artifact
+      - name: Upload Sideload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: openmausbot-android-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: openmausbot-android-sideload-debug-apk
+          path: app/build/outputs/apk/sideload/debug/*.apk
+
+      - name: Upload Play Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmausbot-android-play-debug-apk
+          path: app/build/outputs/apk/play/debug/*.apk

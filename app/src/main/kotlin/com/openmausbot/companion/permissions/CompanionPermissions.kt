@@ -52,6 +52,10 @@ class CompanionPermissions(
 
     fun contactsGranted(): Boolean = granted(Manifest.permission.READ_CONTACTS)
 
+    fun smsReadGranted(): Boolean = granted(Manifest.permission.READ_SMS)
+
+    fun smsSendGranted(): Boolean = granted(Manifest.permission.SEND_SMS)
+
     fun notificationAccessEnabled(context: Context): Boolean =
         NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
 
